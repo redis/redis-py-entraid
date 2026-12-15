@@ -1,10 +1,14 @@
 import asyncio
+import os
+import subprocess
+import sys
 from time import sleep
 
 import pytest
 from redis.auth.token import TokenInterface
+from redis.auth.token_manager import DEFAULT_REQUEST_TIMEOUT_IN_MS, RetryPolicy, TokenManagerConfig
 
-from redis_entraid.cred_provider import EntraIdCredentialsProvider
+from redis_entraid.cred_provider import EntraIdCredentialsProvider, create_from_service_principal
 from redis_entraid.identity_provider import ManagedIdentityType
 from tests.conftest import AuthType
 
@@ -226,3 +230,92 @@ class TestEntraIdCredentialsProvider:
 
         assert len(errors) > 0
         assert str(errors[0]) == "Some exception"
+
+
+class _RecordingConfidentialClientApplication:
+    instances = []
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.instances.append(self)
+
+
+class TestServicePrincipalTimeout:
+    @pytest.fixture(autouse=True)
+    def recording_app(self, monkeypatch):
+        _RecordingConfidentialClientApplication.instances = []
+        monkeypatch.setattr(
+            "redis_entraid.identity_provider.ConfidentialClientApplication",
+            _RecordingConfidentialClientApplication,
+        )
+
+    @staticmethod
+    def _msal_timeout():
+        (app,) = _RecordingConfidentialClientApplication.instances
+        return app.kwargs["timeout"]
+
+    @staticmethod
+    def _config(**kwargs):
+        return TokenManagerConfig(0.7, 0, retry_policy=RetryPolicy(3, 3), **kwargs)
+
+    def test_default_uses_default_request_timeout(self):
+        create_from_service_principal("client-id", "secret", "tenant")
+        assert self._msal_timeout() == DEFAULT_REQUEST_TIMEOUT_IN_MS / 1000 == 30
+
+    def test_not_passed_uses_token_manager_timeout(self):
+        create_from_service_principal(
+            "client-id", "secret", "tenant",
+            token_manager_config=self._config(request_timeout_in_ms=2500),
+        )
+        assert self._msal_timeout() == 2.5
+
+    def test_not_passed_without_token_manager_timeout(self):
+        create_from_service_principal(
+            "client-id", "secret", "tenant",
+            token_manager_config=self._config(request_timeout_in_ms=None),
+        )
+        assert self._msal_timeout() is None
+
+    @pytest.mark.parametrize("request_timeout_in_ms", [0, -1])
+    def test_not_passed_with_non_positive_token_manager_timeout(self, request_timeout_in_ms):
+        create_from_service_principal(
+            "client-id", "secret", "tenant",
+            token_manager_config=self._config(request_timeout_in_ms=request_timeout_in_ms),
+        )
+        assert self._msal_timeout() == DEFAULT_REQUEST_TIMEOUT_IN_MS / 1000
+
+    def test_not_passed_with_none_token_manager_config(self):
+        create_from_service_principal(
+            "client-id", "secret", "tenant",
+            token_manager_config=None,
+        )
+        assert self._msal_timeout() is None
+
+    def test_explicit_none_means_no_timeout(self):
+        create_from_service_principal(
+            "client-id", "secret", "tenant",
+            timeout=None,
+            token_manager_config=self._config(request_timeout_in_ms=2500),
+        )
+        assert self._msal_timeout() is None
+
+    def test_explicit_timeout_wins(self):
+        create_from_service_principal(
+            "client-id", "secret", "tenant",
+            timeout=7,
+            token_manager_config=self._config(request_timeout_in_ms=2500),
+        )
+        assert self._msal_timeout() == 7
+
+
+def test_import_raises_no_deprecation_warning():
+    # The default token manager configs are built when the module is imported.
+    subprocess.run(
+        [
+            sys.executable,
+            "-W", "error::DeprecationWarning:redis_entraid.cred_provider",
+            "-c", "import redis_entraid.cred_provider",
+        ],
+        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        check=True,
+    )

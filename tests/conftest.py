@@ -8,7 +8,7 @@ from redis.auth.token_manager import TokenManagerConfig, RetryPolicy
 
 from redis_entraid.cred_provider import DEFAULT_EXPIRATION_REFRESH_RATIO, \
     DEFAULT_LOWER_REFRESH_BOUND_MILLIS, DEFAULT_MAX_ATTEMPTS, DEFAULT_DELAY_IN_MS, \
-    DEFAULT_TOKEN_REQUEST_EXECUTION_TIMEOUT_IN_MS, create_from_service_principal, create_from_managed_identity, \
+    create_from_service_principal, create_from_managed_identity, \
     create_from_default_azure_credential
 from redis_entraid.identity_provider import ManagedIdentityType, ManagedIdentityIdType, \
     ManagedIdentityProviderConfig, ServicePrincipalIdentityProviderConfig, _create_provider_from_managed_identity, \
@@ -137,7 +137,6 @@ def get_credential_provider(request) -> CredentialProvider:
     token_mgr_config = TokenManagerConfig(
         expiration_refresh_ratio=expiration_refresh_ratio,
         lower_refresh_bound_millis=lower_refresh_bound_millis,
-        token_request_execution_timeout_in_ms=DEFAULT_TOKEN_REQUEST_EXECUTION_TIMEOUT_IN_MS,
         retry_policy=RetryPolicy(
             max_attempts=max_attempts,
             delay_in_ms=delay_in_ms,
