@@ -129,7 +129,13 @@ An attempt that does not finish in time fails, and the retry policy applies to i
 On asyncio clients, the token request runs in a worker thread, so a slow Entra ID does not block the event loop. The deadline applies there.
 The sync path does not apply the deadline. It relies on the HTTP timeout of the identity provider.
 
-For the service principal, the HTTP timeout of MSAL (the `timeout` argument of `create_from_service_principal`) defaults to `request_timeout_in_ms`. Thus the request itself ends at the deadline on both paths.
+The HTTP timeout of the requests to Entra ID also defaults to `request_timeout_in_ms`, so the request itself ends at the deadline on both paths:
+
+- Service principal: the `timeout` argument of `create_from_service_principal`.
+- Managed identity: the `timeout` argument of `create_from_managed_identity`.
+- Default Azure Credential: `connection_timeout` and `read_timeout` in the `app_kwargs` of `create_from_default_azure_credential`.
+
+Pass `timeout=None` (or the `app_kwargs` values) to override it.
 
 `token_request_execution_timeout_in_ms` and `DEFAULT_TOKEN_REQUEST_EXECUTION_TIMEOUT_IN_MS` are deprecated and not enforced. Use `request_timeout_in_ms` instead.
 

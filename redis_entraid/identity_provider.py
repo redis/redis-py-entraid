@@ -33,6 +33,7 @@ class ManagedIdentityProviderConfig:
     id_type: Optional[ManagedIdentityIdType] = None
     id_value: Optional[str] = ''
     kwargs: Optional[dict] = field(default_factory=dict)
+    timeout: Optional[float] = None
 
 
 @dataclass
@@ -53,6 +54,20 @@ class DefaultAzureCredentialIdentityProviderConfig:
     authority: Optional[str] = None
     token_kwargs: Optional[dict] = field(default_factory=dict)
     app_kwargs: Optional[dict] = field(default_factory=dict)
+
+
+class _TimeoutSession(requests.Session):
+    """
+    A requests session that applies a default timeout to each request.
+    MSAL does not give a timeout to the requests of the managed identity client.
+    """
+    def __init__(self, timeout: Optional[float]):
+        super().__init__()
+        self._timeout = timeout
+
+    def request(self, *args, **kwargs):
+        kwargs.setdefault("timeout", self._timeout)
+        return super().request(*args, **kwargs)
 
 
 class ManagedIdentityProvider(IdentityProviderInterface):
@@ -169,7 +184,7 @@ def _create_provider_from_managed_identity(config: ManagedIdentityProviderConfig
     else:
         managed_identity = config.identity_type.value()
 
-    app = ManagedIdentityClient(managed_identity, http_client=requests.Session())
+    app = ManagedIdentityClient(managed_identity, http_client=_TimeoutSession(config.timeout))
     return ManagedIdentityProvider(app, config.resource, **config.kwargs)
 
 
