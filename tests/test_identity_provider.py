@@ -175,22 +175,22 @@ class TestServicePrincipalProviderCache:
 
         assert _cached_secrets(app.token_cache) == [concurrent_token]
 
-    def test_failed_forced_refresh_does_not_restore_expired_token(self):
-        app = _StubConfidentialClientApplication([
-            {"error": "temporarily_unavailable", "error_description": "Entra ID is down"},
-        ])
-        app.token_cache.add(
-            {
-                "client_id": _CLIENT_ID,
-                "scope": _SCOPES,
-                "token_endpoint": _TOKEN_ENDPOINT,
-                "response": {"access_token": _jwt("expired"), "expires_in": 60},
-            },
-            now=time.time() - 120,
-        )
+    def test_failed_forced_refresh_does_not_restore_token_that_expired(self, monkeypatch):
+        old_token = _jwt("old")
+        app = _StubConfidentialClientApplication([])
+        app.add_token(old_token)
+        later = time.time() + 7200
+
+        def expire_then_fail():
+            # The saved token expires while the forced request is in flight.
+            monkeypatch.setattr(time, "time", lambda: later)
+            return {"error": "temporarily_unavailable", "error_description": "Entra ID is down"}
+
+        app.responses.append(expire_then_fail)
         provider = ServicePrincipalProvider(app, _SCOPES)
 
         with pytest.raises(RequestTokenErr):
             provider.request_token(force_refresh=True)
 
-        assert _cached_secrets(app.token_cache) == []
+        # now=0 keeps search() from dropping an expired token that was restored by mistake.
+        assert list(app.token_cache.search(TokenCache.CredentialType.ACCESS_TOKEN, now=0)) == []
