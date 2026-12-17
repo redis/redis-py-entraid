@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 from enum import Enum
+import logging
 import time
 from typing import Optional, Any, List, Tuple, Iterable
 
@@ -15,6 +16,8 @@ from msal import (
 from redis.auth.err import RequestTokenErr
 from redis.auth.idp import IdentityProviderInterface
 from redis.auth.token import TokenInterface, JWToken
+
+logger = logging.getLogger(__name__)
 
 
 class ManagedIdentityType(Enum):
@@ -114,6 +117,8 @@ class ServicePrincipalProvider(IdentityProviderInterface):
         If the forced request fails, the cached tokens that are still valid
         are restored, so the next request that is not forced gets them
         without a call to the identity provider.
+        If the restore fails, the failure is logged and the original
+        error is raised.
         """
         if not force_refresh:
             return self._acquire_token()
@@ -125,7 +130,15 @@ class ServicePrincipalProvider(IdentityProviderInterface):
         try:
             return self._acquire_token()
         except RequestTokenErr:
-            self._restore_access_tokens(cached_tokens)
+            try:
+                self._restore_access_tokens(cached_tokens)
+            except Exception:
+                # The token manager retries only on RequestTokenErr, so a
+                # failed restore must not replace it.
+                logger.warning(
+                    "Failed to restore the cached tokens after a failed forced refresh",
+                    exc_info=True,
+                )
             raise
 
     def _acquire_token(self) -> TokenInterface:
