@@ -2,7 +2,9 @@ from typing import Union, Tuple, Callable, Any, Awaitable, Optional, List
 
 from redis.auth.idp import IdentityProviderInterface
 from redis.credentials import StreamingCredentialProvider
-from redis.auth.token_manager import TokenManagerConfig, RetryPolicy, TokenManager, CredentialsListener
+from redis.auth.token_manager import TokenManagerConfig, RetryPolicy, TokenManager, CredentialsListener, \
+    DEFAULT_REQUEST_TIMEOUT_IN_MS
+from redis.utils import SENTINEL
 
 from redis_entraid.identity_provider import ManagedIdentityType, ManagedIdentityIdType, \
     _create_provider_from_managed_identity, ManagedIdentityProviderConfig, ServicePrincipalIdentityProviderConfig, \
@@ -11,6 +13,8 @@ from redis_entraid.identity_provider import ManagedIdentityType, ManagedIdentity
 
 DEFAULT_EXPIRATION_REFRESH_RATIO = 0.7
 DEFAULT_LOWER_REFRESH_BOUND_MILLIS = 0
+# Deprecated and not enforced. Use DEFAULT_REQUEST_TIMEOUT_IN_MS (from redis-py,
+# 30 seconds) and the request_timeout_in_ms argument of TokenManagerConfig instead.
 DEFAULT_TOKEN_REQUEST_EXECUTION_TIMEOUT_IN_MS = 100
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_DELAY_IN_MS = 3
@@ -81,6 +85,26 @@ class EntraIdCredentialsProvider(StreamingCredentialProvider):
         return self._is_streaming
 
 
+def _resolve_http_timeout(
+        timeout: Union[float, None, object],
+        token_manager_config: Optional[TokenManagerConfig],
+) -> Optional[float]:
+    """
+    Resolve the HTTP timeout in seconds of the requests to Entra ID.
+
+    Not passed: the request timeout of ``token_manager_config``, or None when that is None
+    or ``token_manager_config`` is None. Otherwise: ``timeout`` itself.
+    """
+    if timeout is not SENTINEL:
+        return timeout
+
+    request_timeout_in_ms = (
+        None if token_manager_config is None
+        else token_manager_config.get_request_timeout_in_ms()
+    )
+    return None if request_timeout_in_ms is None else request_timeout_in_ms / 1000
+
+
 def create_from_managed_identity(
         identity_type: ManagedIdentityType,
         resource: str,
@@ -88,14 +112,15 @@ def create_from_managed_identity(
         id_value: Optional[str] = '',
         kwargs: Optional[dict] = {},
         token_manager_config: Optional[TokenManagerConfig] = TokenManagerConfig(
-            DEFAULT_EXPIRATION_REFRESH_RATIO,
-            DEFAULT_LOWER_REFRESH_BOUND_MILLIS,
-            DEFAULT_TOKEN_REQUEST_EXECUTION_TIMEOUT_IN_MS,
-            RetryPolicy(
-                DEFAULT_MAX_ATTEMPTS,
-                DEFAULT_DELAY_IN_MS
-            )
-        )
+            expiration_refresh_ratio=DEFAULT_EXPIRATION_REFRESH_RATIO,
+            lower_refresh_bound_millis=DEFAULT_LOWER_REFRESH_BOUND_MILLIS,
+            retry_policy=RetryPolicy(
+                max_attempts=DEFAULT_MAX_ATTEMPTS,
+                delay_in_ms=DEFAULT_DELAY_IN_MS,
+            ),
+            request_timeout_in_ms=DEFAULT_REQUEST_TIMEOUT_IN_MS,
+        ),
+        timeout: Union[float, None, object] = SENTINEL,
 ) -> EntraIdCredentialsProvider:
     """
     Create a credential provider from a managed identity type.
@@ -106,6 +131,12 @@ def create_from_managed_identity(
     :param id_value: Identity provider value.
     :param kwargs: Optional keyword arguments to pass to identity provider. See: :class:`ManagedIdentityClient`
     :param token_manager_config: Token manager specific configuration.
+    :param timeout: HTTP timeout in seconds of each request to the managed identity endpoint.
+        Not passed: the request timeout of ``token_manager_config``
+        (``get_request_timeout_in_ms()``, 30 seconds by default), or no timeout
+        when that is None or ``token_manager_config`` is None.
+        None: no timeout.
+        A number: that timeout.
     :return: EntraIdCredentialsProvider instance.
     """
     managed_identity_config = ManagedIdentityProviderConfig(
@@ -113,7 +144,8 @@ def create_from_managed_identity(
         resource=resource,
         id_type=id_type,
         id_value=id_value,
-        kwargs=kwargs
+        kwargs=kwargs,
+        timeout=_resolve_http_timeout(timeout, token_manager_config),
     )
     idp = _create_provider_from_managed_identity(managed_identity_config)
     return EntraIdCredentialsProvider(idp, token_manager_config)
@@ -124,25 +156,30 @@ def create_from_service_principal(
         client_credential: Any,
         tenant_id: Optional[str] = None,
         scopes: Optional[List[str]] = None,
-        timeout: Optional[float] = None,
+        timeout: Union[float, None, object] = SENTINEL,
         token_kwargs: Optional[dict] = {},
         app_kwargs: Optional[dict] = {},
         token_manager_config: Optional[TokenManagerConfig] = TokenManagerConfig(
-            DEFAULT_EXPIRATION_REFRESH_RATIO,
-            DEFAULT_LOWER_REFRESH_BOUND_MILLIS,
-            DEFAULT_TOKEN_REQUEST_EXECUTION_TIMEOUT_IN_MS,
-            RetryPolicy(
-                DEFAULT_MAX_ATTEMPTS,
-                DEFAULT_DELAY_IN_MS
-                )
-            )) -> EntraIdCredentialsProvider:
+            expiration_refresh_ratio=DEFAULT_EXPIRATION_REFRESH_RATIO,
+            lower_refresh_bound_millis=DEFAULT_LOWER_REFRESH_BOUND_MILLIS,
+            retry_policy=RetryPolicy(
+                max_attempts=DEFAULT_MAX_ATTEMPTS,
+                delay_in_ms=DEFAULT_DELAY_IN_MS,
+            ),
+            request_timeout_in_ms=DEFAULT_REQUEST_TIMEOUT_IN_MS,
+        )) -> EntraIdCredentialsProvider:
     """
     Create a credential provider from a service principal.
 
     :param client_credential: Service principal credentials.
     :param client_id: Service principal client ID.
     :param scopes: Service principal scopes. Fallback to default scopes if None.
-    :param timeout: Service principal timeout.
+    :param timeout: HTTP timeout in seconds of each request that MSAL sends to Entra ID.
+        Not passed: the request timeout of ``token_manager_config``
+        (``get_request_timeout_in_ms()``, 30 seconds by default), or no timeout
+        when that is None or ``token_manager_config`` is None.
+        None: no timeout.
+        A number: that timeout.
     :param tenant_id: Service principal tenant ID.
     :param token_kwargs: Optional token arguments to pass to service identity provider.
     :param app_kwargs: Optional keyword arguments to pass to service principal application.
@@ -153,7 +190,7 @@ def create_from_service_principal(
         client_credential=client_credential,
         client_id=client_id,
         scopes=scopes,
-        timeout=timeout,
+        timeout=_resolve_http_timeout(timeout, token_manager_config),
         tenant_id=tenant_id,
         app_kwargs=app_kwargs,
         token_kwargs=token_kwargs,
@@ -169,13 +206,13 @@ def create_from_default_azure_credential(
         token_kwargs: Optional[dict] = {},
         app_kwargs: Optional[dict] = {},
         token_manager_config: Optional[TokenManagerConfig] = TokenManagerConfig(
-            DEFAULT_EXPIRATION_REFRESH_RATIO,
-            DEFAULT_LOWER_REFRESH_BOUND_MILLIS,
-            DEFAULT_TOKEN_REQUEST_EXECUTION_TIMEOUT_IN_MS,
-            RetryPolicy(
-                DEFAULT_MAX_ATTEMPTS,
-                DEFAULT_DELAY_IN_MS
-            )
+            expiration_refresh_ratio=DEFAULT_EXPIRATION_REFRESH_RATIO,
+            lower_refresh_bound_millis=DEFAULT_LOWER_REFRESH_BOUND_MILLIS,
+            retry_policy=RetryPolicy(
+                max_attempts=DEFAULT_MAX_ATTEMPTS,
+                delay_in_ms=DEFAULT_DELAY_IN_MS,
+            ),
+            request_timeout_in_ms=DEFAULT_REQUEST_TIMEOUT_IN_MS,
         )
 ) -> EntraIdCredentialsProvider:
     """
@@ -187,8 +224,17 @@ def create_from_default_azure_credential(
     :param authority: Custom authority, by default used  'login.microsoftonline.com'
     :param token_kwargs: Optional token arguments applied when retrieving tokens.
     :param app_kwargs: Optional keyword arguments to pass when instantiating application.
+        ``connection_timeout`` and ``read_timeout`` (in seconds) default to the request timeout of
+        ``token_manager_config`` (``get_request_timeout_in_ms()``, 30 seconds by default). When that is
+        None or ``token_manager_config`` is None, the defaults of azure-core apply.
     :param token_manager_config: Token manager specific configuration.
     """
+    app_kwargs = dict(app_kwargs or {})
+    http_timeout = _resolve_http_timeout(SENTINEL, token_manager_config)
+    if http_timeout is not None:
+        app_kwargs.setdefault("connection_timeout", http_timeout)
+        app_kwargs.setdefault("read_timeout", http_timeout)
+
     default_azure_credential_config = DefaultAzureCredentialIdentityProviderConfig(
         scopes=scopes,
         authority=authority,

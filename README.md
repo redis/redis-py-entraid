@@ -37,7 +37,7 @@ You need to install the `redis-py` Entra ID package via the following command:
 pip install redis-entraid
 ```
 
-The package depends on [redis-py](https://github.com/redis/redis-py).
+The package depends on [redis-py](https://github.com/redis/redis-py) 9.0.0 or later. Thus redis-py-entraid 2.0.0 requires Python 3.11 or later, as redis-py does.
 
 ## Usage
 
@@ -108,14 +108,36 @@ credential_provider = create_from_service_principal(
     token_manager_config=TokenManagerConfig(
         expiration_refresh_ratio=0.9,
         lower_refresh_bound_millis=DEFAULT_LOWER_REFRESH_BOUND_MILLIS,
-        token_request_execution_timeout_in_ms=DEFAULT_TOKEN_REQUEST_EXECUTION_TIMEOUT_IN_MS,
         retry_policy=RetryPolicy(
             max_attempts=5,
             delay_in_ms=50
-        )
+        ),
+        request_timeout_in_ms=10000,
     )
 )
 ```
+
+`request_timeout_in_ms` is the deadline of each attempt to get a token, in milliseconds:
+
+- Not passed: `DEFAULT_REQUEST_TIMEOUT_IN_MS` (30 seconds). This is the default.
+- `None`: no deadline.
+- A value greater than 0: the deadline of each attempt.
+- 0 or a negative value: the same as not passed.
+
+An attempt that does not finish in time fails, and the retry policy applies to it.
+
+On asyncio clients, the token request runs in a worker thread, so a slow Entra ID does not block the event loop. The deadline applies there.
+The sync path does not apply the deadline. It relies on the HTTP timeout of the identity provider.
+
+The HTTP timeout of the requests to Entra ID also defaults to `request_timeout_in_ms`, so the request itself ends at the deadline on both paths:
+
+- Service principal: the `timeout` argument of `create_from_service_principal`.
+- Managed identity: the `timeout` argument of `create_from_managed_identity`.
+- Default Azure Credential: `connection_timeout` and `read_timeout` in the `app_kwargs` of `create_from_default_azure_credential`.
+
+Pass `timeout=None` (or the `app_kwargs` values) to override it.
+
+`token_request_execution_timeout_in_ms` and `DEFAULT_TOKEN_REQUEST_EXECUTION_TIMEOUT_IN_MS` are deprecated and not enforced. Use `request_timeout_in_ms` instead.
 
 You can test the credentials provider by obtaining a token. The following example demonstrates both, a synchronous and an asynchronous approach:
 

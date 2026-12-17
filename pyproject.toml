@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "redis-entraid"
-version = "1.2.2"
+version = "2.0.0"
 authors = [
   { name="Redis Inc.", email="oss@redis.com" },
 ]
 description = "Entra ID credentials provider implementation for Redis-py client"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
-  "redis>=5.3.0",
+  "redis>=9.0.0",
   "PyJWT>=2.15.0,<3",
   "msal~=1.33",
   "azure-identity~=1.24",
