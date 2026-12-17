@@ -175,6 +175,32 @@ class TestServicePrincipalProviderCache:
 
         assert _cached_secrets(app.token_cache) == [concurrent_token]
 
+    def test_failed_restore_keeps_request_token_error(self, monkeypatch, caplog):
+        app = _StubConfidentialClientApplication([
+            {"error": "temporarily_unavailable", "error_description": "Entra ID is down"},
+        ])
+        app.add_token(_jwt("old"))
+        provider = ServicePrincipalProvider(app, _SCOPES)
+
+        modify = app.token_cache.modify
+
+        def fail_to_restore(credential_type, old_entry, new_key_value_pairs=None):
+            # TokenCache.remove_at also calls modify, without new values.
+            if new_key_value_pairs is None:
+                return modify(credential_type, old_entry)
+            # A persistent cache can fail to write, for example on a lock timeout.
+            raise OSError("cache file locked")
+
+        monkeypatch.setattr(app.token_cache, "modify", fail_to_restore)
+
+        with pytest.raises(RequestTokenErr, match="Entra ID is down"):
+            provider.request_token(force_refresh=True)
+
+        assert any(
+            record.levelname == "WARNING" and isinstance(record.exc_info[1], OSError)
+            for record in caplog.records
+        )
+
     def test_failed_forced_refresh_does_not_restore_token_that_expired(self, monkeypatch):
         old_token = _jwt("old")
         app = _StubConfidentialClientApplication([])
