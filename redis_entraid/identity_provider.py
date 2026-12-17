@@ -1,5 +1,7 @@
 from dataclasses import dataclass, field
 from enum import Enum
+import logging
+import time
 from typing import Optional, Any, List, Tuple, Iterable
 
 import requests
@@ -8,11 +10,14 @@ from msal import (
     ConfidentialClientApplication,
     ManagedIdentityClient,
     UserAssignedManagedIdentity,
-    SystemAssignedManagedIdentity
+    SystemAssignedManagedIdentity,
+    TokenCache,
 )
 from redis.auth.err import RequestTokenErr
 from redis.auth.idp import IdentityProviderInterface
 from redis.auth.token import TokenInterface, JWToken
+
+logger = logging.getLogger(__name__)
 
 
 class ManagedIdentityType(Enum):
@@ -107,10 +112,36 @@ class ServicePrincipalProvider(IdentityProviderInterface):
     def request_token(self, force_refresh=False) -> TokenInterface:
         """
         Request token from identity provider.
-        """
-        if force_refresh:
-            self._app.remove_tokens_for_client()
 
+        A forced refresh keeps the cached tokens until a new token arrives.
+        If the forced request fails, the cached tokens that are still valid
+        are restored, so the next request that is not forced gets them
+        without a call to the identity provider.
+        If the restore fails, the failure is logged and the original
+        error is raised.
+        """
+        if not force_refresh:
+            return self._acquire_token()
+
+        # MSAL serves the cached token as long as it is valid, so a forced
+        # refresh must remove it. Keep a copy to restore on failure.
+        cached_tokens = self._search_client_access_tokens()
+        self._app.remove_tokens_for_client()
+        try:
+            return self._acquire_token()
+        except RequestTokenErr:
+            try:
+                self._restore_access_tokens(cached_tokens)
+            except Exception:
+                # The token manager retries only on RequestTokenErr, so a
+                # failed restore must not replace it.
+                logger.warning(
+                    "Failed to restore the cached tokens after a failed forced refresh",
+                    exc_info=True,
+                )
+            raise
+
+    def _acquire_token(self) -> TokenInterface:
         try:
             response = self._app.acquire_token_for_client(scopes=self._scopes, **self._kwargs)
 
@@ -120,6 +151,26 @@ class ServicePrincipalProvider(IdentityProviderInterface):
             raise RequestTokenErr(e)
 
         return JWToken(response["access_token"])
+
+    def _search_client_access_tokens(self) -> List[dict]:
+        # The same query as ConfidentialClientApplication.remove_tokens_for_client,
+        # without the environment, so it also matches the authority aliases.
+        return list(self._app.token_cache.search(
+            TokenCache.CredentialType.ACCESS_TOKEN,
+            query={"client_id": self._app.client_id, "home_account_id": None},
+        ))
+
+    def _restore_access_tokens(self, access_tokens: List[dict]) -> None:
+        # A token that a concurrent request got in the meantime is newer.
+        if self._search_client_access_tokens():
+            return
+
+        now = time.time()
+        for access_token in access_tokens:
+            if int(access_token["expires_on"]) > now:
+                self._app.token_cache.modify(
+                    TokenCache.CredentialType.ACCESS_TOKEN, access_token, access_token
+                )
 
 
 class DefaultAzureCredentialProvider(IdentityProviderInterface):
